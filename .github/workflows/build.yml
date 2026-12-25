@@ -1,0 +1,40 @@
+name: Build Portable Windows Client
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run unit & integration tests
+        run: go test -v -race ./...
+
+      - name: Build Windows amd64 portable EXE (with embedded Wintun)
+        run: bash scripts/build-windows.sh amd64
+
+      - name: Build Windows arm64 portable EXE (with embedded Wintun)
+        run: bash scripts/build-windows.sh arm64
+
+      - name: Package portable archives
+        run: |
+          cd dist
+          zip -j wireguard-portable-windows-amd64.zip wireguard-portable-windows-amd64.exe
+          zip -j wireguard-portable-windows-arm64.zip wireguard-portable-windows-arm64.exe
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wireguard-portable-windows
+          path: |
+            dist/wireguard-portable-windows-amd64.zip
+            dist/wireguard-portable-windows-arm64.zip

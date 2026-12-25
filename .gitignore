@@ -1,0 +1,12 @@
+# Build outputs & fetched signed binaries
+dist/
+*.exe
+internal/tunnel/wintun_embed/
+
+# Portable runtime data (contains private keys!)
+data/
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+*.tmp

@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Portable WireGuard client for Windows with native Wintun and no-admin Moonlight streaming relay.">
+  <title>WireGuard Portable</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f1722'/%3E%3Cpath d='M16 4l9 3.5v7.5c0 6.2-3.9 10.6-9 13-5.1-2.4-9-6.8-9-13V7.5L16 4z' fill='none' stroke='%2310b981' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M12.5 16l2.5 2.5 4.8-5' fill='none' stroke='%2338bdf8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-box">
+      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <p class="drop-title">Drop WireGuard <code>.conf</code> file to import</p>
+      <p class="drop-sub">Stored portably alongside the executable</p>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" aria-label="Tunnels and Navigation">
+      <div class="brand">
+        <div class="brand-mark" id="brand-status-mark" data-state="disconnected">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <span class="brand-name">WireGuard Portable</span>
+          <span class="brand-meta" id="system-priv-label">Checking environment…</span>
+        </div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="btn-import-open" class="btn btn-primary btn-sm" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Import .conf
+        </button>
+        <button id="btn-new-profile" class="btn btn-secondary btn-sm" type="button" title="Create blank profile with generated WireGuard keys">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          New
+        </button>
+      </div>
+
+      <div class="sidebar-section-label">
+        <span>Tunnels</span>
+        <span id="profile-count" class="count-chip">0</span>
+      </div>
+
+      <nav id="profile-list" class="profile-list" aria-label="WireGuard Profiles"></nav>
+
+      <div class="sidebar-footer">
+        <button id="nav-logs" class="nav-btn" type="button" data-view="logs">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>Tunnel Logs</span>
+        </button>
+        <button id="nav-settings" class="nav-btn" type="button" data-view="settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- Empty State -->
+      <section id="view-empty" class="view empty-state">
+        <div class="empty-inner">
+          <div class="empty-icon">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2.5"/></svg>
+          </div>
+          <h1>Ready to connect to your remote desktop</h1>
+          <p class="empty-lead">Import an existing WireGuard <code>.conf</code> file or create a new profile. Supports both native <strong>Wintun</strong> full-tunnel VPN and <strong>No-Admin Moonlight Relay</strong> for locked-down PCs.</p>
+          <div class="empty-actions">
+            <button id="btn-empty-import" class="btn btn-primary" type="button">Import WireGuard .conf</button>
+            <button id="btn-empty-new" class="btn btn-secondary" type="button">Create New Profile</button>
+          </div>
+          <p class="empty-hint">Tip: You can also drop <code>.conf</code> files directly onto this window or into <code>data/profiles/</code> on your USB drive.</p>
+        </div>
+      </section>
+
+      <!-- Active / Selected Profile View -->
+      <section id="view-profile" class="view hidden">
+        <header class="profile-header">
+          <div class="header-left">
+            <div class="title-row">
+              <h1 id="profile-title">Tunnel Name</h1>
+              <span id="connection-badge" class="status-pill" data-state="disconnected">Disconnected</span>
+            </div>
+            <p id="profile-subtitle" class="subtitle mono">—</p>
+          </div>
+
+          <div class="header-controls">
+            <div class="mode-switch" role="group" aria-label="Tunnel Mode">
+              <button id="mode-btn-wintun" class="mode-opt" type="button" data-mode="wintun" title="Creates a Windows Layer-3 Wintun network adapter. Requires Administrator privileges.">
+                Wintun VPN
+              </button>
+              <button id="mode-btn-relay" class="mode-opt" type="button" data-mode="relay" title="Pure userspace WireGuard + Moonlight TCP/UDP forwarder. Works without Administrator privileges.">
+                Moonlight Relay
+              </button>
+            </div>
+
+            <button id="btn-connect-toggle" class="btn btn-connect" type="button">
+              Connect
+            </button>
+          </div>
+        </header>
+
+        <!-- Contextual Action Banner (Elevation, Wintun Missing, or Error) -->
+        <div id="action-banner" class="banner hidden" role="alert">
+          <div class="banner-body">
+            <strong id="banner-title">Action Required</strong>
+            <p id="banner-msg"></p>
+          </div>
+          <div id="banner-actions" class="banner-actions"></div>
+        </div>
+
+        <!-- Moonlight Streaming Strip -->
+        <section class="panel moonlight-panel" aria-label="Moonlight Streaming Connection">
+          <div class="panel-head">
+            <div class="panel-title-group">
+              <h2>Moonlight Gaming Desktop</h2>
+              <span id="moonlight-mode-desc" class="muted-tag">Direct IP via Wintun</span>
+            </div>
+            <div class="moonlight-actions">
+              <button id="btn-probe-moonlight" class="btn btn-secondary btn-sm" type="button">Test Latency</button>
+              <button id="btn-copy-moonlight" class="btn btn-secondary btn-sm" type="button">Copy Host</button>
+            </div>
+          </div>
+
+          <div class="moonlight-grid">
+            <div class="ml-endpoint-box">
+              <span class="field-label">Enter in Moonlight ("Add PC")</span>
+              <div class="ml-addr-row">
+                <code id="ml-connect-addr" class="ml-addr">Not configured</code>
+                <span id="ml-probe-pill" class="probe-pill hidden"></span>
+              </div>
+            </div>
+            <div class="ml-endpoint-box">
+              <span class="field-label">Remote Gaming PC Target</span>
+              <div class="ml-addr-row">
+                <code id="ml-target-addr" class="ml-sub-addr">—</code>
+                <span id="ml-port-summary" class="muted-meta">TCP 47984/47989/48010 · UDP 47998–48010</span>
+              </div>
+            </div>
+          </div>
+
+          <details id="forwards-details" class="forwards-details hidden">
+            <summary id="forwards-summary">Active Relay Port Forwards (0)</summary>
+            <div id="forwards-table" class="forwards-table mono"></div>
+          </details>
+        </section>
+
+        <!-- Live Telemetry + Throughput Chart -->
+        <section class="panel telemetry-panel" aria-label="Live Traffic Telemetry">
+          <div class="metrics-strip">
+            <div class="metric-cell">
+              <span class="metric-label">Download</span>
+              <span id="stat-rx-rate" class="metric-val rx-color mono">0 B/s</span>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-label">Upload</span>
+              <span id="stat-tx-rate" class="metric-val tx-color mono">0 B/s</span>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-label">Transferred</span>
+              <span id="stat-totals" class="metric-val mono">0 B / 0 B</span>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-label">Handshake</span>
+              <span id="stat-handshake" class="metric-val mono">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-label">Uptime</span>
+              <span id="stat-uptime" class="metric-val mono">00:00:00</span>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="throughput-chart" height="128" aria-label="Real-time throughput graph"></canvas>
+            <div class="chart-legend">
+              <span><i class="dot rx-dot"></i> Download (Rx)</span>
+              <span><i class="dot tx-dot"></i> Upload (Tx)</span>
+              <span id="chart-scale" class="mono chart-scale">Scale: auto</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Profile Configuration Tabs -->
+        <section class="panel config-panel">
+          <div class="tabs-bar" role="tablist">
+            <button class="tab-btn active" type="button" role="tab" data-tab="overview">Moonlight &amp; Options</button>
+            <button class="tab-btn" type="button" role="tab" data-tab="raw">WireGuard .conf</button>
+            <div class="tabs-spacer"></div>
+            <button id="btn-export-conf" class="btn btn-ghost btn-sm" type="button">Export .conf</button>
+            <button id="btn-delete-profile" class="btn btn-danger-ghost btn-sm" type="button">Delete</button>
+          </div>
+
+          <!-- Tab: Overview & Moonlight -->
+          <div id="tab-overview" class="tab-pane">
+            <form id="profile-options-form" class="form-grid">
+              <div class="form-row">
+                <label class="field">
+                  <span class="field-label">Profile Name</span>
+                  <input id="opt-name" type="text" required placeholder="Home Gaming PC">
+                </label>
+                <label class="field">
+                  <span class="field-label">Remote Gaming PC IP (inside VPN/LAN)</span>
+                  <input id="opt-ml-host" class="mono" type="text" placeholder="e.g. 10.0.0.2 or 192.168.1.50">
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label class="field">
+                  <span class="field-label">Local Relay Bind IP (No-Admin Mode)</span>
+                  <input id="opt-ml-bind" class="mono" type="text" placeholder="127.0.0.1">
+                </label>
+                <label class="field">
+                  <span class="field-label">Sunshine Port Offset</span>
+                  <input id="opt-ml-offset" class="mono" type="number" min="-10000" max="10000" value="0">
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label class="checkbox-field">
+                  <input id="opt-ml-enabled" type="checkbox" checked>
+                  <span>Enable Moonlight TCP &amp; UDP port forwarding in Relay mode</span>
+                </label>
+                <label class="checkbox-field">
+                  <input id="opt-socks-enabled" type="checkbox">
+                  <span>Enable local SOCKS5 proxy in Relay mode</span>
+                </label>
+              </div>
+
+              <div class="form-row" id="socks-row">
+                <label class="field">
+                  <span class="field-label">SOCKS5 Listen Address</span>
+                  <input id="opt-socks-addr" class="mono" type="text" placeholder="127.0.0.1:1080">
+                </label>
+                <div class="field">
+                  <span class="field-label">Derived Interface Public Key</span>
+                  <div class="readonly-copy">
+                    <code id="opt-pubkey" class="mono truncate">—</code>
+                    <button id="btn-copy-pubkey" class="btn btn-ghost btn-xs" type="button">Copy</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="summary-kv mono" id="parsed-summary"></div>
+
+              <div class="form-footer">
+                <span class="muted-meta" id="opt-save-hint">Changes apply on next connect.</span>
+                <button id="btn-save-options" class="btn btn-primary btn-sm" type="submit">Save Profile</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Tab: Raw WireGuard .conf -->
+          <div id="tab-raw" class="tab-pane hidden">
+            <div class="raw-toolbar">
+              <span id="raw-validation" class="validation-tag valid">Valid WireGuard config</span>
+              <div class="raw-toolbar-btns">
+                <button id="btn-gen-keys" class="btn btn-secondary btn-xs" type="button">Generate New Keypair</button>
+                <button id="btn-save-raw" class="btn btn-primary btn-xs" type="button">Save .conf</button>
+              </div>
+            </div>
+            <textarea id="raw-conf-editor" class="code-editor mono" spellcheck="false" rows="13"></textarea>
+            <p class="muted-meta">Tip: For Moonlight over LTE or hotel Wi-Fi, setting <code>MTU = 1380</code> and <code>PersistentKeepalive = 25</code> reduces UDP video packet fragmentation and NAT timeouts.</p>
+          </div>
+        </section>
+      </section>
+
+      <!-- Live Logs View -->
+      <section id="view-logs" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h1>Tunnel Logs</h1>
+            <p class="subtitle">Real-time WireGuard, Wintun routing, and Moonlight relay diagnostics</p>
+          </div>
+          <div class="header-controls">
+            <select id="log-filter" class="select-sm" aria-label="Log level filter">
+              <option value="all">All Levels</option>
+              <option value="info">Info &amp; Above</option>
+              <option value="warn">Warnings &amp; Errors</option>
+              <option value="error">Errors Only</option>
+            </select>
+            <button id="btn-copy-logs" class="btn btn-secondary btn-sm" type="button">Copy Logs</button>
+            <button id="btn-clear-logs" class="btn btn-ghost btn-sm" type="button">Clear</button>
+          </div>
+        </header>
+        <div id="log-console" class="log-console mono" role="log" aria-live="polite"></div>
+      </section>
+
+      <!-- Settings & Portability View -->
+      <section id="view-settings" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h1>Portable Settings &amp; System</h1>
+            <p class="subtitle">Zero-install portable storage, Wintun driver status, and Windows tray behavior</p>
+          </div>
+        </header>
+
+        <div class="settings-stack">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>System &amp; Driver Readiness</h2>
+            </div>
+            <div class="status-list">
+              <div class="status-row">
+                <div>
+                  <strong>Privileges</strong>
+                  <p id="sys-priv-detail" class="muted-meta">—</p>
+                </div>
+                <button id="btn-settings-elevate" class="btn btn-secondary btn-sm" type="button">Relaunch as Admin (UAC)</button>
+              </div>
+              <div class="status-row">
+                <div>
+                  <strong>Wintun Driver (<code>wintun.dll</code>)</strong>
+                  <p id="sys-wintun-detail" class="muted-meta">—</p>
+                </div>
+                <button id="btn-settings-wintun" class="btn btn-secondary btn-sm" type="button">Download Official Wintun</button>
+              </div>
+              <div class="status-row">
+                <div>
+                  <strong>Portable Data Directory</strong>
+                  <p id="sys-datadir-detail" class="muted-meta mono">—</p>
+                </div>
+                <button id="btn-open-datadir" class="btn btn-secondary btn-sm" type="button">Open Folder</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Application Preferences</h2>
+            </div>
+            <form id="settings-form" class="form-grid">
+              <label class="checkbox-field">
+                <input id="set-minimize-tray" type="checkbox">
+                <span>Minimize to Windows System Tray when closing window (keeps tunnel active while gaming)</span>
+              </label>
+
+              <div class="form-row">
+                <label class="field">
+                  <span class="field-label">Default Mode for Imported Profiles</span>
+                  <select id="set-default-mode">
+                    <option value="wintun">Wintun VPN (Full/Split Tunnel — requires Admin)</option>
+                    <option value="relay">Moonlight Relay (No-Admin userspace forwarder)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Auto-Connect on Launch</span>
+                  <select id="set-autoconnect">
+                    <option value="">None (Manual connect)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="form-footer">
+                <span class="muted-meta" id="settings-version">WireGuard Portable</span>
+                <button class="btn btn-primary btn-sm" type="submit">Save Settings</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Import / New Profile Modal -->
+  <div id="import-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="import-modal-title">Import WireGuard Configuration</h2>
+        <button id="btn-close-modal" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label class="field">
+            <span class="field-label">Profile Name</span>
+            <input id="imp-name" type="text" placeholder="e.g. Home Gaming Rig">
+          </label>
+          <label class="field">
+            <span class="field-label">Remote Gaming PC IP (Optional)</span>
+            <input id="imp-ml-host" class="mono" type="text" placeholder="Auto-detected or e.g. 192.168.1.50">
+          </label>
+        </div>
+
+        <div class="file-picker-row">
+          <input id="imp-file" type="file" accept=".conf,.txt" class="hidden">
+          <button id="btn-pick-file" class="btn btn-secondary btn-sm" type="button">Choose .conf File…</button>
+          <button id="btn-fill-template" class="btn btn-ghost btn-sm" type="button">Generate Blank Template</button>
+          <span id="imp-file-label" class="muted-meta">Or paste configuration below</span>
+        </div>
+
+        <textarea id="imp-raw" class="code-editor mono" rows="11" spellcheck="false" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.0.0.2/24&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = home.example.com:51820&#10;AllowedIPs = 10.0.0.0/24, 192.168.1.0/24&#10;PersistentKeepalive = 25"></textarea>
+        <p id="imp-error" class="form-error hidden"></p>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-cancel-modal" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+        <button id="btn-confirm-import" class="btn btn-primary btn-sm" type="button">Import Profile</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
