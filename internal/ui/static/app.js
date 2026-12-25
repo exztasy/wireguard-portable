@@ -369,7 +369,11 @@ function renderMoonlightPanel() {
 
   let connectAddr = target;
   if (mode === "relay") {
-    connectAddr = p.moonlightEnabled ? bindIP : "Relay disabled";
+    if (activeForThis && state.status.moonlightAddress) {
+      connectAddr = state.status.moonlightAddress;
+    } else {
+      connectAddr = p.moonlightEnabled ? bindIP : "Relay disabled";
+    }
     $("moonlight-mode-desc").textContent = "Userspace Relay (No Admin Required)";
   } else {
     $("moonlight-mode-desc").textContent = "Direct L3 Routing via Wintun";
@@ -906,13 +910,55 @@ $("nav-settings").addEventListener("click", () => {
 $("mode-btn-wintun").addEventListener("click", () => switchProfileMode("wintun"));
 $("mode-btn-relay").addEventListener("click", () => switchProfileMode("relay"));
 
-$("btn-connect-toggle").addEventListener("click", () => {
+async function syncPendingProfileOptions(p) {
+  const name = $("opt-name").value.trim() || p.name;
+  const moonlightHost = $("opt-ml-host").value.trim();
+  const moonlightBindIP = $("opt-ml-bind").value.trim() || "127.0.0.1";
+  const moonlightPortOffset = parseInt($("opt-ml-offset").value, 10) || 0;
+  const moonlightEnabled = $("opt-ml-enabled").checked;
+  const enableSocks5 = $("opt-socks-enabled").checked;
+  const socks5Addr = $("opt-socks-addr").value.trim() || "127.0.0.1:1080";
+
+  const dirty =
+    name !== (p.name || "") ||
+    moonlightHost !== (p.moonlightHost || "") ||
+    moonlightBindIP !== (p.moonlightBindIP || "127.0.0.1") ||
+    moonlightPortOffset !== (p.moonlightPortOffset ?? 0) ||
+    moonlightEnabled !== Boolean(p.moonlightEnabled) ||
+    enableSocks5 !== Boolean(p.enableSocks5) ||
+    socks5Addr !== (p.socks5Addr || "127.0.0.1:1080");
+
+  if (!dirty) return p;
+
+  const saved = await api(`/api/profiles/${encodeURIComponent(p.id)}`, {
+    method: "PUT",
+    body: JSON.stringify({
+      ...p,
+      name,
+      moonlightHost,
+      moonlightBindIP,
+      moonlightPortOffset,
+      moonlightEnabled,
+      enableSocks5,
+      socks5Addr,
+    }),
+  });
+  replaceProfileInState(saved);
+  return saved;
+}
+
+$("btn-connect-toggle").addEventListener("click", async () => {
   const p = selectedProfile();
   if (!p) return;
   if (isSelectedConnected()) {
     disconnectTunnel();
   } else {
-    connectProfile(p.id, p.mode);
+    try {
+      const fresh = await syncPendingProfileOptions(p);
+      await connectProfile(fresh.id, fresh.mode);
+    } catch (err) {
+      toast(err.message, "err");
+    }
   }
 });
 

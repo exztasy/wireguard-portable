@@ -32,13 +32,17 @@ var (
 	ErrWintunMissing = errors.New("wintun.dll not found")
 )
 
-// EnsureWintunDLL checks for wintun.dll next to the executable or in dataDir/bin.
-// If the binary was compiled with embedded wintun.dll, it extracts it automatically.
-// Returns the directory containing wintun.dll (and configures Windows DLL search path).
+// EnsureWintunDLL locates or extracts wintun.dll and ensures it is loadable by
+// golang.zx2c4.com/wintun (which uses LOAD_LIBRARY_SEARCH_APPLICATION_DIR).
 func EnsureWintunDLL(dataDir string) (string, error) {
-	candidates := []string{}
+	exeDir := ""
 	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Dir(exe))
+		exeDir = filepath.Dir(exe)
+	}
+
+	candidates := []string{}
+	if exeDir != "" {
+		candidates = append(candidates, exeDir)
 	}
 	if dataDir != "" {
 		candidates = append(candidates, filepath.Join(dataDir, "bin"))
@@ -51,19 +55,31 @@ func EnsureWintunDLL(dataDir string) (string, error) {
 	for _, dir := range candidates {
 		dllPath := filepath.Join(dir, "wintun.dll")
 		if info, err := os.Stat(dllPath); err == nil && !info.IsDir() && info.Size() > 0 {
+			// If found outside exeDir, try copying next to exeDir first; otherwise preload by full path.
+			if exeDir != "" && !sameDir(dir, exeDir) {
+				exeDLL := filepath.Join(exeDir, "wintun.dll")
+				if raw, rerr := os.ReadFile(dllPath); rerr == nil {
+					if werr := os.WriteFile(exeDLL, raw, 0o755); werr == nil {
+						return exeDLL, nil
+					}
+				}
+			}
 			_ = platform.SetDLLSearchDir(dir)
+			_ = platform.PreloadDLL(dllPath)
 			return dllPath, nil
 		}
 	}
 
-	// If embedded wintun.dll was compiled into this binary, extract it to dataDir/bin (or exe dir).
+	// If embedded wintun.dll was compiled into this binary, prefer extracting right next to the .exe
+	// so golang.zx2c4.com/wintun's LOAD_LIBRARY_SEARCH_APPLICATION_DIR always finds it immediately.
 	if len(embeddedWintunDLL) > 0 {
-		targetDir := filepath.Join(dataDir, "bin")
-		if dataDir == "" {
-			if exe, err := os.Executable(); err == nil {
-				targetDir = filepath.Dir(exe)
+		if exeDir != "" {
+			exeDLL := filepath.Join(exeDir, "wintun.dll")
+			if err := os.WriteFile(exeDLL, embeddedWintunDLL, 0o755); err == nil {
+				return exeDLL, nil
 			}
 		}
+		targetDir := filepath.Join(dataDir, "bin")
 		if err := os.MkdirAll(targetDir, 0o700); err != nil {
 			return "", fmt.Errorf("create wintun dir: %w", err)
 		}
@@ -72,6 +88,7 @@ func EnsureWintunDLL(dataDir string) (string, error) {
 			return "", fmt.Errorf("extract embedded wintun.dll: %w", err)
 		}
 		_ = platform.SetDLLSearchDir(targetDir)
+		_ = platform.PreloadDLL(dllPath)
 		return dllPath, nil
 	}
 
@@ -88,7 +105,8 @@ func HasWintunDLL(dataDir string) bool {
 }
 
 // DownloadOfficialWintun downloads the official signed Wintun 0.14.1 ZIP from wintun.net,
-// verifies its SHA-256 hash, and extracts the matching architecture wintun.dll into destDir.
+// verifies its SHA-256 hash, and extracts the matching architecture wintun.dll.
+// It prefers writing next to the executable (falling back to destDir + PreloadDLL if read-only).
 func DownloadOfficialWintun(ctx context.Context, destDir string) (string, error) {
 	arch := wintunArchDir(runtime.GOARCH)
 	targetEntry := "wintun/bin/" + arch + "/wintun.dll"
@@ -143,6 +161,14 @@ func DownloadOfficialWintun(ctx context.Context, destDir string) (string, error)
 		return "", fmt.Errorf("wintun.dll for arch %s not found in archive", arch)
 	}
 
+	// Prefer executable directory so LOAD_LIBRARY_SEARCH_APPLICATION_DIR finds it natively.
+	if exe, err := os.Executable(); err == nil {
+		exeDLL := filepath.Join(filepath.Dir(exe), "wintun.dll")
+		if err := os.WriteFile(exeDLL, dllData, 0o755); err == nil {
+			return exeDLL, nil
+		}
+	}
+
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return "", err
 	}
@@ -151,7 +177,14 @@ func DownloadOfficialWintun(ctx context.Context, destDir string) (string, error)
 		return "", fmt.Errorf("write wintun.dll: %w", err)
 	}
 	_ = platform.SetDLLSearchDir(destDir)
+	_ = platform.PreloadDLL(dllPath)
 	return dllPath, nil
+}
+
+func sameDir(a, b string) bool {
+	ca, _ := filepath.Abs(a)
+	cb, _ := filepath.Abs(b)
+	return ca == cb
 }
 
 func wintunArchDir(goarch string) string {

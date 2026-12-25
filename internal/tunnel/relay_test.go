@@ -38,9 +38,10 @@ func TestEndToEndWireGuardMoonlightRelay(t *testing.T) {
 	serverWGPort := tmpUDP.LocalAddr().(*net.UDPAddr).Port
 	_ = tmpUDP.Close()
 
-	// Create mock remote Gaming PC WireGuard peer using netstack (IP 10.99.0.1)
+	// Create mock remote Gaming PC WireGuard peer using strict IPv4-only netstack (10.99.0.1)
+	serverIP := netip.MustParseAddr("10.99.0.1")
 	srvTun, srvNet, err := netstack.CreateNetTUN(
-		[]netip.Addr{netip.MustParseAddr("10.99.0.1")},
+		[]netip.Addr{serverIP},
 		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
 		1420,
 	)
@@ -64,10 +65,10 @@ func TestEndToEndWireGuardMoonlightRelay(t *testing.T) {
 	// Use a port offset so Moonlight ports don't collide with anything on the host
 	const portOffset = 1000 // HTTP=48989, Video UDP=48998
 
-	// Mock Sunshine HTTP /serverinfo on remote gaming PC (10.99.0.1:48989)
-	httpLn, err := srvNet.ListenTCP(&net.TCPAddr{IP: net.ParseIP("10.99.0.1"), Port: 47989 + portOffset})
+	// Mock Sunshine HTTP /serverinfo on strict 4-byte IPv4 (10.99.0.1:48989)
+	httpLn, err := srvNet.ListenTCPAddrPort(netip.AddrPortFrom(serverIP, uint16(47989+portOffset)))
 	if err != nil {
-		t.Fatalf("server ListenTCP: %v", err)
+		t.Fatalf("server ListenTCPAddrPort: %v", err)
 	}
 	defer httpLn.Close()
 
@@ -80,10 +81,11 @@ func TestEndToEndWireGuardMoonlightRelay(t *testing.T) {
 	go func() { _ = httpSrv.Serve(httpLn) }()
 	defer httpSrv.Close()
 
-	// Mock Sunshine Video UDP echo server on remote gaming PC (10.99.0.1:48998)
-	udpSrv, err := srvNet.ListenUDP(&net.UDPAddr{IP: net.ParseIP("10.99.0.1"), Port: 47998 + portOffset})
+	// Mock Sunshine Video UDP echo server on strict 4-byte IPv4 (10.99.0.1:48998)
+	// Using ListenUDPAddrPort strictly requires genuine IPv4 packets (catches IPv4-in-IPv6 bugs!).
+	udpSrv, err := srvNet.ListenUDPAddrPort(netip.AddrPortFrom(serverIP, uint16(47998+portOffset)))
 	if err != nil {
-		t.Fatalf("server ListenUDP: %v", err)
+		t.Fatalf("server ListenUDPAddrPort: %v", err)
 	}
 	defer udpSrv.Close()
 	go func() {
@@ -97,7 +99,7 @@ func TestEndToEndWireGuardMoonlightRelay(t *testing.T) {
 		}
 	}()
 
-	// Now create our portable Store & Manager and connect using ModeRelay!
+	// Create portable Store & Manager and connect using ModeRelay
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +154,7 @@ PersistentKeepalive = 15
 		t.Fatalf("unexpected /serverinfo body: %s", string(body))
 	}
 
-	// 2) Test Moonlight Video UDP forward through WireGuard
+	// 2) Test Moonlight Video UDP forward through WireGuard (strict IPv4!)
 	udpClient, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 47998 + portOffset})
 	if err != nil {
 		t.Fatalf("DialUDP failed: %v", err)

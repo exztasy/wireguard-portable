@@ -48,6 +48,9 @@ func Run(cfg Config, _ InstanceLock) error {
 	return nil
 }
 
+// ReleaseInstanceLock is a no-op on non-Windows preview builds.
+func ReleaseInstanceLock() {}
+
 // RequestQuit signals the preview loop to exit cleanly.
 func RequestQuit() {
 	select {

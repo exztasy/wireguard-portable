@@ -345,9 +345,15 @@ func Run(cfg Config, lock InstanceLock) error {
 	})
 	defer unsub()
 
-	// Embed Microsoft Edge WebView2 (pure Go, zero CGO)
+	// Embed Microsoft Edge WebView2 (pure Go, zero CGO).
+	// Use separate user-data directories for standard vs elevated processes so Medium-integrity
+	// and High-integrity Edge WebView2 child processes never collide on file locks or ACLs.
+	wvSubdir := "webview2"
+	if platform.IsElevated() {
+		wvSubdir = "webview2-admin"
+	}
 	chromium := edge.NewChromium()
-	chromium.DataPath = filepath.Join(cfg.DataDir, "webview2")
+	chromium.DataPath = filepath.Join(cfg.DataDir, wvSubdir)
 	chromium.SetPermission(edge.CoreWebView2PermissionKindClipboardRead, edge.CoreWebView2PermissionStateAllow)
 	if chromium.Embed(hwnd) {
 		app.webview = chromium
@@ -376,6 +382,23 @@ func Run(cfg Config, lock InstanceLock) error {
 	}
 
 	return nil
+}
+
+// ReleaseInstanceLock releases the single-instance mutex early (e.g., right before UAC relaunch)
+// so the newly elevated child instance never collides with ERROR_ALREADY_EXISTS.
+func ReleaseInstanceLock() {
+	activeAppMu.RLock()
+	app := activeApp
+	activeAppMu.RUnlock()
+	if app == nil {
+		return
+	}
+	app.mu.Lock()
+	if app.mutex != 0 {
+		_ = windows.CloseHandle(app.mutex)
+		app.mutex = 0
+	}
+	app.mu.Unlock()
 }
 
 // RequestQuit triggers a clean shutdown of the desktop message loop from any goroutine.

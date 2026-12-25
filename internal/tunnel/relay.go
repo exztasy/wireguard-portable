@@ -48,9 +48,9 @@ type relayEngine struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu          sync.Mutex
-	closers     []io.Closer
-	closed      bool
+	mu      sync.Mutex
+	closers []io.Closer
+	closed  bool
 }
 
 func startRelayEngine(ctx context.Context, profile *store.Profile, cfg *config.WGConfig, logs *LogBuffer) (*relayEngine, error) {
@@ -99,36 +99,31 @@ func startRelayEngine(ctx context.Context, profile *store.Profile, cfg *config.W
 
 	// Start Moonlight / Sunshine TCP & UDP relays if configured
 	targetHost := strings.TrimSpace(profile.MoonlightHost)
-	bindIP := strings.TrimSpace(profile.MoonlightBindIP)
-	if bindIP == "" {
-		bindIP = "127.0.0.1"
+	preferredBind := strings.TrimSpace(profile.MoonlightBindIP)
+	if preferredBind == "" {
+		preferredBind = "127.0.0.1"
 	}
 
 	if profile.MoonlightEnabled && targetHost != "" {
 		ports := MoonlightPorts(profile.MoonlightPortOffset)
-		startedAny := false
-		for _, spec := range ports {
-			localAddr := net.JoinHostPort(bindIP, strconv.Itoa(spec.Port))
-			remoteAddr := net.JoinHostPort(targetHost, strconv.Itoa(spec.Port))
-			var startErr error
-			if spec.Protocol == "tcp" {
-				startErr = eng.startTCPForward(spec.Name, localAddr, remoteAddr)
-			} else {
-				startErr = eng.startUDPForward(spec.Name, localAddr, remoteAddr)
-			}
-			if startErr != nil {
-				eng.Close()
-				return nil, fmt.Errorf("start %s (%s %s -> %s): %w", spec.Name, spec.Protocol, localAddr, remoteAddr, startErr)
-			}
-			startedAny = true
+		activeBind, err := eng.startMoonlightPortSet(preferredBind, targetHost, ports)
+		if err != nil && preferredBind == "127.0.0.1" {
+			// If local Sunshine/GFE or another app holds a Moonlight port on 127.0.0.1,
+			// transparently retry on 127.0.0.2 (Windows natively supports all 127.0.0.0/8 loopback IPs).
+			logs.Add("warn", "Port conflict on 127.0.0.1 (%v); automatically switching Moonlight Relay bind to 127.0.0.2", err)
+			activeBind, err = eng.startMoonlightPortSet("127.0.0.2", targetHost, ports)
 		}
-		if startedAny {
-			eng.moonlightAddr = bindIP
-			eng.moonlightTarget = targetHost
-			logs.Add("info", "Moonlight Relay active: add %s in Moonlight -> forwards to %s (%d ports)", bindIP, targetHost, len(ports))
+		if err != nil {
+			eng.Close()
+			return nil, fmt.Errorf("start Moonlight Relay: %w", err)
 		}
+		eng.moonlightAddr = activeBind
+		eng.moonlightTarget = targetHost
+		logs.Add("info", "Moonlight Relay active: add %s in Moonlight -> forwards to %s (%d active port forwards)", activeBind, targetHost, len(eng.activeForwards))
 	} else if targetHost != "" {
 		eng.moonlightTarget = targetHost
+	} else if profile.MoonlightEnabled {
+		logs.Add("warn", "Moonlight Relay enabled but Remote Gaming PC IP is empty — set your gaming desktop IP in Moonlight & Options")
 	}
 
 	// Start custom user-defined port forwards
@@ -145,13 +140,13 @@ func startRelayEngine(ctx context.Context, profile *store.Profile, cfg *config.W
 			proto = "tcp"
 		}
 		if proto == "tcp" || proto == "both" {
-			if err := eng.startTCPForward(name, fwd.LocalAddr, fwd.RemoteAddr); err != nil {
+			if _, err := eng.startTCPForward(name, fwd.LocalAddr, fwd.RemoteAddr, true); err != nil {
 				eng.Close()
 				return nil, fmt.Errorf("start custom TCP forward %s: %w", fwd.LocalAddr, err)
 			}
 		}
 		if proto == "udp" || proto == "both" {
-			if err := eng.startUDPForward(name, fwd.LocalAddr, fwd.RemoteAddr); err != nil {
+			if _, err := eng.startUDPForward(name, fwd.LocalAddr, fwd.RemoteAddr, true); err != nil {
 				eng.Close()
 				return nil, fmt.Errorf("start custom UDP forward %s: %w", fwd.LocalAddr, err)
 			}
@@ -174,6 +169,60 @@ func startRelayEngine(ctx context.Context, profile *store.Profile, cfg *config.W
 
 	logs.Add("info", "Userspace WireGuard tunnel up (MTU %d, %d local forwarders)", mtu, len(eng.activeForwards))
 	return eng, nil
+}
+
+// startMoonlightPortSet binds all Moonlight TCP & UDP ports on bindIP.
+// If any required port fails, all partial listeners from this attempt are cleanly rolled back.
+func (e *relayEngine) startMoonlightPortSet(bindIP, targetHost string, ports []MoonlightPortSpec) (string, error) {
+	var opened []io.Closer
+	rollback := func() {
+		for _, c := range opened {
+			_ = c.Close()
+		}
+		e.mu.Lock()
+		e.activeForwards = nil
+		e.mu.Unlock()
+	}
+
+	for _, spec := range ports {
+		localAddr := net.JoinHostPort(bindIP, strconv.Itoa(spec.Port))
+		remoteAddr := net.JoinHostPort(targetHost, strconv.Itoa(spec.Port))
+		// Sunshine Web UI (47990) and Mic (48002) are optional; don't abort streaming if busy.
+		optional := spec.Name == "Sunshine Web UI" || spec.Name == "Moonlight Mic UDP"
+
+		var c io.Closer
+		var err error
+		if spec.Protocol == "tcp" {
+			c, err = e.startTCPForward(spec.Name, localAddr, remoteAddr, true)
+		} else {
+			c, err = e.startUDPForward(spec.Name, localAddr, remoteAddr, true)
+		}
+		if err != nil {
+			if optional {
+				e.logs.Add("warn", "Optional port %s (%s %s) busy, skipping: %v", spec.Name, spec.Protocol, localAddr, err)
+				continue
+			}
+			rollback()
+			return "", fmt.Errorf("%s (%s %s): %w", spec.Name, spec.Protocol, localAddr, err)
+		}
+		opened = append(opened, c)
+
+		// Best-effort IPv6 loopback [::1] mirror when binding 127.0.0.1 so "localhost" works on Windows too.
+		if bindIP == "127.0.0.1" {
+			v6Local := net.JoinHostPort("::1", strconv.Itoa(spec.Port))
+			if spec.Protocol == "tcp" {
+				if c6, err6 := e.startTCPForward(spec.Name+" (::1)", v6Local, remoteAddr, false); err6 == nil {
+					opened = append(opened, c6)
+				}
+			} else {
+				if c6, err6 := e.startUDPForward(spec.Name+" (::1)", v6Local, remoteAddr, false); err6 == nil {
+					opened = append(opened, c6)
+				}
+			}
+		}
+	}
+
+	return bindIP, nil
 }
 
 func (e *relayEngine) Mode() store.TunnelMode      { return store.ModeRelay }
@@ -232,21 +281,58 @@ func (e *relayEngine) addCloser(c io.Closer) {
 	e.closers = append(e.closers, c)
 }
 
-func (e *relayEngine) startTCPForward(name, localAddr, remoteAddr string) error {
-	ln, err := net.Listen("tcp", localAddr)
+func listenNetworkForAddr(proto, addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err == nil {
+		if ip, perr := netip.ParseAddr(host); perr == nil {
+			ip = ip.Unmap()
+			if ip.Is4() {
+				return proto + "4"
+			}
+			return proto + "6"
+		}
+	}
+	return proto
+}
+
+// dialTunnelUDP dials a remote UDP target over wireguard-go's gVisor netstack using an
+// explicitly unmapped netip.AddrPort (avoiding wireguard-go's DialUDP 16-byte IPv4-in-IPv6 bug).
+func (e *relayEngine) dialTunnelUDP(ctx context.Context, remoteAddr string) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil {
+		return nil, err
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ap := netip.AddrPortFrom(ip.Unmap(), uint16(port))
+		return e.tnet.DialUDPAddrPort(netip.AddrPort{}, ap)
+	}
+	// Hostname: resolve inside the WireGuard tunnel via netstack's DialContext
+	return e.tnet.DialContext(ctx, "udp", remoteAddr)
+}
+
+func (e *relayEngine) startTCPForward(name, localAddr, remoteAddr string, record bool) (io.Closer, error) {
+	ln, err := net.Listen(listenNetworkForAddr("tcp", localAddr), localAddr)
+	if err != nil {
+		return nil, err
 	}
 	e.addCloser(ln)
 	actualLocal := ln.Addr().String()
-	e.mu.Lock()
-	e.activeForwards = append(e.activeForwards, ActiveForward{
-		Name:       name,
-		Protocol:   "tcp",
-		LocalAddr:  actualLocal,
-		RemoteAddr: remoteAddr,
-	})
-	e.mu.Unlock()
+	if record {
+		e.mu.Lock()
+		e.activeForwards = append(e.activeForwards, ActiveForward{
+			Name:       name,
+			Protocol:   "tcp",
+			LocalAddr:  actualLocal,
+			RemoteAddr: remoteAddr,
+		})
+		e.mu.Unlock()
+	}
+
+	var loggedFirst atomic.Bool
 
 	e.wg.Add(1)
 	go func() {
@@ -265,24 +351,28 @@ func (e *relayEngine) startTCPForward(name, localAddr, remoteAddr string) error 
 			e.wg.Add(1)
 			go func(c net.Conn) {
 				defer e.wg.Done()
-				e.proxyTCP(c, remoteAddr)
+				e.proxyTCP(name, c, remoteAddr, &loggedFirst)
 			}(clientConn)
 		}
 	}()
-	return nil
+	return ln, nil
 }
 
-func (e *relayEngine) proxyTCP(clientConn net.Conn, remoteAddr string) {
+func (e *relayEngine) proxyTCP(name string, clientConn net.Conn, remoteAddr string, loggedFirst *atomic.Bool) {
 	defer clientConn.Close()
 	dialCtx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 	defer cancel()
 
 	remoteConn, err := e.tnet.DialContext(dialCtx, "tcp", remoteAddr)
 	if err != nil {
-		e.logs.Add("warn", "TCP forward to %s failed: %v", remoteAddr, err)
+		e.logs.Add("warn", "TCP forward [%s] to %s failed: %v", name, remoteAddr, err)
 		return
 	}
 	defer remoteConn.Close()
+
+	if loggedFirst.CompareAndSwap(false, true) {
+		e.logs.Add("info", "TCP forward [%s] connected -> %s", name, remoteAddr)
+	}
 
 	done := make(chan struct{}, 2)
 	go func() {
@@ -311,36 +401,42 @@ type udpSession struct {
 	lastActive atomic.Int64
 }
 
-func (e *relayEngine) startUDPForward(name, localAddr, remoteAddr string) error {
-	laddr, err := net.ResolveUDPAddr("udp", localAddr)
+func (e *relayEngine) startUDPForward(name, localAddr, remoteAddr string, record bool) (io.Closer, error) {
+	netName := listenNetworkForAddr("udp", localAddr)
+	laddr, err := net.ResolveUDPAddr(netName, localAddr)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	raddr, err := net.ResolveUDPAddr("udp", remoteAddr)
+	// Validate remoteAddr syntax up front
+	if _, _, err := net.SplitHostPort(remoteAddr); err != nil {
+		return nil, fmt.Errorf("invalid remote UDP target %q: %w", remoteAddr, err)
+	}
+
+	pc, err := net.ListenUDP(netName, laddr)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	pc, err := net.ListenUDP("udp", laddr)
-	if err != nil {
-		return err
-	}
-	// Large socket buffers prevent video/audio frame drops during high-bitrate Moonlight streams.
+	// Disable Windows SIO_UDP_CONNRESET and increase buffers for smooth 60/120fps Moonlight video/audio.
+	configureUDPSocket(pc)
 	_ = pc.SetReadBuffer(4 * 1024 * 1024)
 	_ = pc.SetWriteBuffer(4 * 1024 * 1024)
 	e.addCloser(pc)
 
 	actualLocal := pc.LocalAddr().String()
-	e.mu.Lock()
-	e.activeForwards = append(e.activeForwards, ActiveForward{
-		Name:       name,
-		Protocol:   "udp",
-		LocalAddr:  actualLocal,
-		RemoteAddr: remoteAddr,
-	})
-	e.mu.Unlock()
+	if record {
+		e.mu.Lock()
+		e.activeForwards = append(e.activeForwards, ActiveForward{
+			Name:       name,
+			Protocol:   "udp",
+			LocalAddr:  actualLocal,
+			RemoteAddr: remoteAddr,
+		})
+		e.mu.Unlock()
+	}
 
 	var sessMu sync.RWMutex
 	sessions := make(map[string]*udpSession)
+	var loggedFirst atomic.Bool
 
 	// Reap idle UDP sessions every 30s
 	e.wg.Add(1)
@@ -396,10 +492,15 @@ func (e *relayEngine) startUDPForward(name, localAddr, remoteAddr string) error 
 			sessMu.RUnlock()
 
 			if sess == nil {
-				remoteConn, err := e.tnet.DialUDP(nil, raddr)
+				dialCtx, cancel := context.WithTimeout(e.ctx, 8*time.Second)
+				remoteConn, err := e.dialTunnelUDP(dialCtx, remoteAddr)
+				cancel()
 				if err != nil {
-					e.logs.Add("warn", "UDP forward to %s failed: %v", remoteAddr, err)
+					e.logs.Add("warn", "UDP forward [%s] to %s failed: %v", name, remoteAddr, err)
 					continue
+				}
+				if loggedFirst.CompareAndSwap(false, true) {
+					e.logs.Add("info", "UDP forward [%s] streaming -> %s", name, remoteAddr)
 				}
 				sess = &udpSession{remoteConn: remoteConn}
 				sess.lastActive.Store(now)
@@ -450,12 +551,12 @@ func (e *relayEngine) startUDPForward(name, localAddr, remoteAddr string) error 
 		}
 	}()
 
-	return nil
+	return pc, nil
 }
 
 // startSOCKS5 starts a lightweight RFC 1928 SOCKS5 TCP CONNECT proxy routed through the WireGuard netstack.
 func (e *relayEngine) startSOCKS5(listenAddr string) error {
-	ln, err := net.Listen("tcp", listenAddr)
+	ln, err := net.Listen(listenNetworkForAddr("tcp", listenAddr), listenAddr)
 	if err != nil {
 		return err
 	}
@@ -486,7 +587,6 @@ func (e *relayEngine) handleSOCKS5Conn(c net.Conn) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 
-	// Greeting: VER, NMETHODS, METHODS...
 	hdr := make([]byte, 2)
 	if _, err := io.ReadFull(c, hdr); err != nil || hdr[0] != 0x05 {
 		return
@@ -495,30 +595,28 @@ func (e *relayEngine) handleSOCKS5Conn(c net.Conn) {
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return
 	}
-	// No authentication required (0x00)
 	if _, err := c.Write([]byte{0x05, 0x00}); err != nil {
 		return
 	}
 
-	// Request: VER, CMD, RSV, ATYP
 	req := make([]byte, 4)
 	if _, err := io.ReadFull(c, req); err != nil || req[0] != 0x05 {
 		return
 	}
-	if req[1] != 0x01 { // Only CONNECT supported
+	if req[1] != 0x01 {
 		_, _ = c.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 
 	var host string
 	switch req[3] {
-	case 0x01: // IPv4
+	case 0x01:
 		ip := make([]byte, 4)
 		if _, err := io.ReadFull(c, ip); err != nil {
 			return
 		}
 		host = net.IP(ip).String()
-	case 0x03: // Domain name
+	case 0x03:
 		lenBuf := make([]byte, 1)
 		if _, err := io.ReadFull(c, lenBuf); err != nil {
 			return
@@ -528,7 +626,7 @@ func (e *relayEngine) handleSOCKS5Conn(c net.Conn) {
 			return
 		}
 		host = string(domain)
-	case 0x04: // IPv6
+	case 0x04:
 		ip := make([]byte, 16)
 		if _, err := io.ReadFull(c, ip); err != nil {
 			return
@@ -557,7 +655,6 @@ func (e *relayEngine) handleSOCKS5Conn(c net.Conn) {
 	}
 	defer remote.Close()
 
-	// Success reply
 	if _, err := c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
 		return
 	}
@@ -581,9 +678,10 @@ func newDeviceLogger(logs *LogBuffer, prefix string) *device.Logger {
 	return &device.Logger{
 		Verbosef: func(format string, args ...any) {
 			msg := fmt.Sprintf(format, args...)
-			// Filter noisy per-packet debug chatter; keep handshakes and key events.
-			if strings.Contains(msg, "Handshake") || strings.Contains(msg, "Routine") || strings.Contains(msg, "UAPI") {
-				logs.Add("debug", "[%s] %s", prefix, msg)
+			if strings.Contains(msg, "Handshake") || strings.Contains(msg, "handshake") ||
+				strings.Contains(msg, "Sending") && strings.Contains(msg, "initiation") ||
+				strings.Contains(msg, "Received handshake") {
+				logs.Add("info", "[%s] %s", prefix, msg)
 			}
 		},
 		Errorf: func(format string, args ...any) {
@@ -592,7 +690,6 @@ func newDeviceLogger(logs *LogBuffer, prefix string) *device.Logger {
 	}
 }
 
-// Helper error check used in tests/diagnostics.
 func isNetClosed(err error) bool {
 	return errors.Is(err, net.ErrClosed)
 }

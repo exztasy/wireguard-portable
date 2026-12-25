@@ -29,9 +29,10 @@ const AppVersion = "1.0.0"
 
 // Options configures the local HTTP/SSE API server.
 type Options struct {
-	ListenAddr string // e.g. "127.0.0.1:0" for ephemeral port
-	OnQuit     func() // invoked when user triggers UAC relaunch or quit from API
-	OnProfiles func() // invoked when profiles change so tray menu can refresh
+	ListenAddr      string // e.g. "127.0.0.1:0" for ephemeral port
+	OnBeforeElevate func() // invoked before ShellExecute("runas") to release single-instance lock
+	OnQuit          func() // invoked when user triggers UAC relaunch or quit from API
+	OnProfiles      func() // invoked when profiles change so tray menu can refresh
 }
 
 // Server serves the embedded GUI and authenticated localhost JSON + SSE API.
@@ -553,16 +554,27 @@ func (s *Server) handleElevate(w http.ResponseWriter, r *http.Request) {
 
 	var extraArgs []string
 	if req.AutoConnectID != "" {
-		extraArgs = append(extraArgs, "--connect", req.AutoConnectID)
+		extraArgs = append(extraArgs, "--connect", req.AutoConnectID, "--mode", string(store.ModeWintun))
 	}
 	if err := platform.RelaunchElevated(extraArgs...); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	// UAC succeeded and the elevated child is waiting on --wait-for-pid for this process to exit.
+	// Cleanly disconnect any active tunnel, release the single-instance lock, and quit immediately.
+	_ = s.manager.Disconnect()
+	if s.opts.OnBeforeElevate != nil {
+		s.opts.OnBeforeElevate()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]bool{"relaunching": true})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
 	if s.opts.OnQuit != nil {
 		go func() {
-			time.Sleep(250 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
 			s.opts.OnQuit()
 		}()
 	}
